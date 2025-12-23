@@ -61,6 +61,92 @@ def transform_to_jsonl(df, filepath, hislen=20):
     print("Successful write to " + filepath)
     return user_list, item_list, seqs
 
+def transform_to_jsonl_with_session(df, filepath, hislen=20, session_gap_minutes=30,user_timestamp_history = {}):
+    user_list = set()
+    item_list = set()
+    seqs = []
+    
+    session_gap_ms = session_gap_minutes * 60 * 1000
+    
+    max_session_len = 0
+    
+    # 统计inter_his长度分布
+    length_bins = [0, 10, 20, 50, 70, 100, 120, 150, 170, 200, float('inf')]
+    length_counts = {f"{length_bins[i]}-{length_bins[i+1]}": 0 for i in range(len(length_bins)-1)}
+    total_count = 0
+    
+    with open(filepath, "w", encoding="utf-8") as f:
+        
+        max = 0
+        for row in df.iterrows():
+            row_dict = row[1].to_dict()
+            user = row_dict["user_id"]
+            target = row_dict["parent_asin"]
+            current_timestamp = float(row_dict["timestamp"])
+            
+            inter_his = row_dict["history"].split(' ') if (pd.notna(row_dict["history"]) and row_dict["history"]) else []
+            
+            history_times = user_timestamp_history.get(user, [])
+            
+            # 统计长度
+            his_len = len(inter_his)
+            total_count += 1
+            for i in range(len(length_bins)-1):
+                if length_bins[i] <= his_len < length_bins[i+1]:
+                    length_counts[f"{length_bins[i]}-{length_bins[i+1]}"] += 1
+                    break
+            
+            if len(inter_his) > max:
+                max = len(inter_his)
+            user_list.add(user)
+            item_list.add(target)
+            for item in inter_his:
+                item_list.add(item)
+            
+            # --- 步骤 C: 生成 Session ID (核心逻辑) ---
+            session_ids = []
+            if len(history_times) > 0:
+                current_session_id = 1
+                session_ids.append(current_session_id)
+                
+                # 遍历时间序列计算间隔
+                for i in range(1, len(history_times)):
+                    # 计算相邻两个行为的时间差 (毫秒)
+                    time_diff = history_times[i] - history_times[i-1]
+                    
+                    # 如果时间差超过设定的阈值 (毫秒)，则开启新会话
+                    if time_diff > session_gap_ms:
+                        current_session_id += 1
+                    
+                    session_ids.append(current_session_id)
+                    if current_session_id > max_session_len:
+                        max_session_len = current_session_id
+                
+                if len(inter_his) != len(session_ids):
+                    raise ValueError(f"Length mismatch for user {user}: inter_history length {len(inter_his)} != session_ids length {len(session_ids)}")
+                
+                line = {'user_id': user, 'target_id': target, 'inter_history': inter_his[-hislen:], 'session_ids': session_ids[-hislen:]}
+                seqs.append(line)
+                f.write(json.dumps(line) + "\n")
+            # print(f"{user} {inter_his} {final_times} {session_ids}")
+            # 这样处理下一行数据时，这个时间戳就会成为 history 的一部分
+            if user not in user_timestamp_history:
+                user_timestamp_history[user] = []
+            user_timestamp_history[user].append(current_timestamp)
+    print("max history length: " + str(max))
+    print("max session length: " + str(max_session_len))
+    
+    # 打印长度分布统计
+    print("\n=== Inter History Length Distribution ===")
+    print(f"Total samples: {total_count}")
+    for bin_range, count in length_counts.items():
+        percentage = (count / total_count * 100) if total_count > 0 else 0
+        print(f"Length {bin_range}: {count} ({percentage:.2f}%)")
+    print("=" * 50)
+    
+    print("Successful write to " + filepath)
+    return user_list, item_list, seqs,user_timestamp_history
+
 
 def load_meta_items(file, item2id):
     items = {}
